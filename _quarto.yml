@@ -1,0 +1,26 @@
+project:
+  type: website
+  render:
+    - "*.qmd"
+    - "*.ipynb"
+    - "!xtra"
+
+website:
+  title: "DSAN-5200: Project"
+  favicon: "assets/gu-logo.png"
+  navbar:
+    left:
+      # - href: index.qmd
+      #   text: Report
+      - href: report/report.qmd
+        text: Dashboard
+        
+format:
+  html:
+    theme: cosmo
+    bibliography:   ./assets/references.bib
+    csl:  ./assets/nature.csl
+    toc: true
+
+
+

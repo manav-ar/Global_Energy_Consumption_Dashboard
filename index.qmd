@@ -1,0 +1,14 @@
+---
+title: "DSAN 5200 Project"
+format:
+    html: 
+        code-fold: false
+        embed-resources: true
+---
+
+
+## [Dashboard here](https://manavarora.georgetown.domains/_site_new6/report/report.html)
+
+
+
+

@@ -1,0 +1,1357 @@
+---
+title: "DSAN 5200 Dashboard"
+author: "Group 29"
+#format:
+#     html: 
+#         code-fold: true
+#         embed-resources: true
+# # # ---
+
+jupyter: python3
+
+format: 
+  dashboard:
+    theme: united
+    scrolling: true
+---
+
+```{python}
+import pandas as pd
+import dash
+import numpy as np
+from dash import dcc, html, Input, Output
+import dash_bootstrap_components as dbc
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import altair as alt
+from vega_datasets import data
+from plotly.subplots import make_subplots
+
+#df = pd.read_csv('/mnt/c/Users/manav/OneDrive/Documents/MS DSAN/p1/security_incidents.csv')
+df = pd.read_csv('../../owid-energy-data.csv')
+#df.head()
+
+# 1. Global Total Energy Consumption by Year (KWh)
+global_energy_consumption = df.groupby('year')['primary_energy_consumption'].sum().round(0)
+
+# 2. Global Greenhouse Gas Emissions by Year (MtCO2e)
+global_ghg_emissions = df.groupby('year')['greenhouse_gas_emissions'].sum().round(0)
+
+# 3. Global Electricity Generation Mix by Year (Weighted Average)
+def weighted_avg(data, value_col, weight_col):
+    return (data[value_col] * data[weight_col]).sum() / data[weight_col].sum()
+
+electricity_mix = df.groupby('year').apply(
+    lambda x: pd.Series({
+        'fossil_share_elec': weighted_avg(x, 'fossil_share_elec', 'electricity_generation'),
+        'renewables_share_elec': weighted_avg(x, 'renewables_share_elec', 'electricity_generation'),
+        'nuclear_share_elec': weighted_avg(x, 'nuclear_share_elec', 'electricity_generation')
+    })
+).round(0)
+
+# 4. Global Average Energy Use Per Capita by Year (KWh/person)
+# Option A: Population-weighted average
+weighted_energy_per_capita = df.groupby('year').apply(
+    lambda x: weighted_avg(x, 'energy_per_capita', 'population')
+).round(0)
+
+a = global_energy_consumption.iloc[-3]
+b = global_ghg_emissions.iloc[-3]
+c = electricity_mix.iloc[-3]
+d = weighted_energy_per_capita.iloc[-3]
+
+```
+
+
+```{=html}
+<script>
+  function refreshIframe(id) {
+    const iframe = document.getElementById(id);
+    iframe.src = iframe.src;
+  }
+  window.onload = function () {
+    const iframeIds = ['app','app-1', 'app-2','app-4'];
+
+    iframeIds.forEach(id => {
+      refreshIframe(id); 
+      setTimeout(() => refreshIframe(id), 2000); 
+    });
+  };
+</script>
+```
+
+# The Current Energy Picture
+
+## Row {height="5%"}
+
+```{python}
+#| component: valuebox
+#| title: Global Energy Consumption 2021 (KWh)
+dict(
+    icon = "exclamation-triangle",
+    color = "primary",
+    value = a
+)
+```
+
+```{python}
+#| component: valuebox
+#| title: Global Greenhouse Gas Emissions 2021 (MtCO2e)
+dict(
+    icon = "x-square",
+    color = "warning",
+    value = b
+)
+
+```
+
+
+```{python}
+#| component: valuebox
+#| title: Global Average Energy Use Per Capita 2021 (KWh/person)
+dict(
+    icon = "bandaid",
+    color = "info",
+    value = d
+)
+```
+
+## Row
+
+
+```{python}
+
+import altair as alt
+import pandas as pd
+import geopandas as gpd
+from vega_datasets import data
+
+dfn = df[df['year'] == 2021]
+#alt.data_transformers.enable('vegafusion')
+# --- Load OWID energy data (already preloaded or loaded by user)
+# Assume: df_energy is your dataframe, filtered to a year (e.g., df_energy = df_energy[df_energy['year'] == 2022])
+
+# Step 1: Get country centroids from GeoJSON
+url = "https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson"
+gdf = gpd.read_file(url)
+
+
+gdf["longitude"] = gdf.centroid.x
+gdf["latitude"] = gdf.centroid.y
+gdf["iso_code"] = gdf['ISO3166-1-Alpha-3']
+centroids = gdf[["iso_code", "latitude", "longitude"]]
+
+# Step 2: Merge centroids with OWID energy data
+df_energy_geo = dfn.merge(centroids, on="iso_code", how="left").dropna(subset=["latitude", "longitude"])
+
+# Step 3: Build visualization
+
+world = alt.topo_feature(data.world_110m.url, "countries")
+
+
+# Create a brush selection for longitude
+brush = alt.selection_interval(
+    encodings=["longitude"],
+    empty=False,
+    value={"longitude": [40, 50]}
+)
+
+# World map base
+sphere = alt.Chart(alt.sphere()).mark_geoshape(
+    fill="transparent", stroke="lightgray", strokeWidth=1
+)
+
+world_map = alt.Chart(world).mark_geoshape(
+    fill="lightgray", stroke="white", strokeWidth=0.2
+).project(type='naturalEarth1', center=[0, 30])
+
+# Bubbles for energy data
+quakes = alt.Chart(df_energy_geo).mark_circle(opacity=0.5).encode(
+    longitude="longitude:Q",
+    latitude="latitude:Q",
+    color=alt.condition(brush, alt.value("orangered"), alt.value("steelblue")),
+    size=alt.Size("energy_per_capita:Q", scale=alt.Scale(type="pow", range=[75, 1500], exponent=2)),
+    tooltip=["country:N", "energy_per_capita:Q", "fossil_fuel_consumption:Q", "renewables_consumption:Q"]
+).add_params(brush).project(type='naturalEarth1', center=[0, 30])
+
+left_map = alt.layer(sphere, world_map, quakes).properties(width=1000, height=550)
+
+# Bar charts on right
+bars = alt.Chart(df_energy_geo).mark_bar().encode(
+    x=alt.X("country:N", sort="-y", axis=alt.Axis(labels=True, labelAngle=-45)),
+    y=alt.Y("sum(energy_per_capita):Q",axis=alt.Axis(title="(KWh)/person")),
+    color=alt.value("orangered")
+).transform_filter(brush).properties(width=550, height=500, title = 'Energy per Capita')
+
+
+
+# bars1 = alt.Chart(df_energy_geo).mark_bar().encode(
+#     x=alt.X("country:N", axis=alt.Axis(labels=True), sort="-y"),
+#     y=alt.Y("sum(primary_energy_consumption):Q", axis=alt.Axis(title="(TWh)")),
+#     color=alt.value("orangered")
+# ).transform_filter(brush).properties(width=230, height=120, title = "Energy Consumption")
+
+# bars2 = alt.Chart(df_energy_geo).mark_bar().encode(
+#     x=alt.X("country:N", axis=alt.Axis(labels=True), sort="-y"),
+#     y=alt.Y("sum(renewables_consumption):Q",axis=alt.Axis(title="(TWh)")),
+#     color=alt.value("orangered")
+# ).transform_filter(brush).properties(width=230, height=120, title = "Renewables Conmsuption")
+
+# bars3 = alt.Chart(df_energy_geo).mark_bar().encode(
+#     x=alt.X("country:N", axis=alt.Axis(labels=False), sort="-y"),
+#     y=alt.Y("sum(fossil_fuel_consumption):Q",axis=alt.Axis(title="(TWh)")),
+#     color=alt.value("orangered")
+# ).transform_filter(brush).properties(width=150, height=100, title = 'Fossil Fuel Consumption')
+
+# Compose layout
+# small = alt.hconcat(bars1, bars2)
+# big = alt.vconcat(bars, small)
+final_chart = alt.hconcat(left_map, bars).resolve_scale(x='independent').configure(
+    autosize=alt.AutoSizeParams(type="fit", contains="padding")
+)
+
+final_chart
+
+
+```
+
+
+# Grid Breakdown 
+
+
+
+## Row {height="5%"}
+
+```{python}
+#| component: valuebox
+#| title: Global Fossil Fuel % 2023 
+dict(
+    icon = "heartbreak",
+    color = "danger",
+    value = c[0]
+)
+```
+
+```{python}
+#| component: valuebox
+#| title: Global Renewable % 2023
+dict(
+    icon = "bandaid",
+    value = c[1]
+)
+```
+
+```{python}
+#| component: valuebox
+#| title: Global Nuclear % 2023
+dict(
+    icon = "radioactive",
+    color = "primary",
+    value = c[2]
+)
+```
+
+## Row 
+
+:::{card}
+
+What sources make up our electricity grid? How much comes from fossil fuels, nuclear or renewables like hydropower, solar, or wind?
+
+In the interactive charts shown here, we see the breakdown of the grid by source. The stacked area chart shows electricity production in absolute terms, allowing you to see how these sources add up. The line chart shows each source's share of the total and gives a better perspective on how each changes over time. 
+
+Looking at the electricity mix of particular countries, we can see dramatic changes over time. We show two case studies here (Brazil and Netherlands) of countries making drastic efforts to shifts towards renewables reflecting a substantial shift in each country's energy landscape.
+
+:::
+
+```{python}
+
+import altair as alt
+import pandas as pd
+
+# Example DataFrame (replace this with your actual data)
+df_long = electricity_mix.dropna().reset_index().melt(
+    id_vars='year',
+    value_vars=['fossil_share_elec', 'renewables_share_elec', 'nuclear_share_elec'],
+    var_name='Source', value_name='Share'
+)
+
+df_long['Source'] = df_long['Source'].replace({
+    'fossil_share_elec': 'Fossil',
+    'renewables_share_elec': 'Renewables',
+    'nuclear_share_elec': 'Nuclear'
+})
+
+color_map = {'Fossil': '#d95f02', 'Renewables': '#1b9e77', 'Nuclear': '#7570b3'}
+color_scale = alt.Scale(domain=list(color_map.keys()), range=list(color_map.values()))
+
+# Define slider parameter
+year_slider = alt.param(
+    name='YearSelector',
+    bind=alt.binding_range(min=df_long['year'].min(), max=df_long['year'].max(), step=1),
+    value=df_long['year'].max()
+)
+
+# Line chart with filter for the selected year (faint others)
+line_chart = alt.Chart(df_long).mark_line(point=True).encode(
+    x=alt.X('year:O', title='Year'),
+    y=alt.Y('Share:Q', title='Electricity Share (%)'),
+    color=alt.Color('Source:N', scale=color_scale, title='Energy Source'),
+    opacity=alt.condition(
+        f"datum.year <= YearSelector",  # Show all data until the selected year
+        alt.value(1),
+        alt.value(0.15)
+    ),
+    tooltip=['year', 'Source', 'Share']
+).add_params(
+    year_slider
+).transform_filter(
+    alt.datum.year <= year_slider  # Filter data to show up to the selected year
+).properties(
+    title='Line Plot: Electricity Grid Mix'
+)
+
+# Area chart with no opacity condition, just the slider to animate over time
+area_chart = alt.Chart(df_long).mark_area().encode(
+    x=alt.X('year:O', title='Year'),
+    y=alt.Y('Share:Q', title='Electricity Share (%)'),
+    color=alt.Color('Source:N', scale=color_scale, title='Energy Source'),
+    tooltip=['year', 'Source', 'Share']
+).add_params(
+    year_slider
+).transform_filter(
+    alt.datum.year <= year_slider  # Filter data to show up to the selected year
+).properties(
+    title='Stacked Area: Grid Composition'
+)
+
+# Side-by-side layout
+combined = alt.hconcat(line_chart, area_chart).resolve_scale(
+    y='shared'
+).properties(
+    title='Electricity Grid Composition Over Time'
+)
+
+```
+
+```{python}
+
+electricity_mix1 = df.groupby(['year', 'country']).apply(
+    lambda x: pd.Series({
+        'fossil_share_elec': weighted_avg(x, 'fossil_share_elec', 'electricity_generation'),
+        'renewables_share_elec': weighted_avg(x, 'renewables_share_elec', 'electricity_generation'),
+        'nuclear_share_elec': weighted_avg(x, 'nuclear_share_elec', 'electricity_generation')
+    })
+).round(0)
+
+em1= electricity_mix1.dropna().reset_index()
+embr = em1[em1['country']== 'Brazil']
+emnd = em1[em1['country']== 'Netherlands']
+```
+
+```{python}
+#| title: Case Study 1 - Brazil 
+
+
+# Example DataFrame (replace this with your actual data)
+df_longbr = embr.melt(
+    id_vars='year',
+    value_vars=['fossil_share_elec', 'renewables_share_elec', 'nuclear_share_elec'],
+    var_name='Source', value_name='Share'
+)
+
+df_longbr['Source'] = df_longbr['Source'].replace({
+    'fossil_share_elec': 'Fossil',
+    'renewables_share_elec': 'Renewables',
+    'nuclear_share_elec': 'Nuclear'
+})
+
+color_map = {'Fossil': '#d95f02', 'Renewables': '#1b9e77', 'Nuclear': '#7570b3'}
+color_scale = alt.Scale(domain=list(color_map.keys()), range=list(color_map.values()))
+
+# Define slider parameter
+# year_sliderbr = alt.param(
+#     name='YearSelector',
+#     bind=alt.binding_range(min=df_longbr['year'].min(), max=df_longbr['year'].max(), step=1),
+#     value=df_longbr['year'].max()
+# )
+
+# Line chart with filter for the selected year (faint others)
+line_chartbr = alt.Chart(df_longbr).mark_line(point=True).encode(
+    x=alt.X('year:O', title='Year'),
+    y=alt.Y('Share:Q', title='Electricity Share (%)'),
+    color=alt.Color('Source:N', scale=color_scale, title='Energy Source'),
+    # opacity=alt.condition(
+    #     f"datum.year <= YearSelector",  # Show all data until the selected year
+    #     alt.value(1),
+    #     alt.value(0.15)
+    # ),
+    tooltip=['year', 'Source', 'Share']
+).properties(
+    title='Line Plot: Electricity Grid Mix'
+)
+
+# Area chart with no opacity condition, just the slider to animate over time
+area_chartbr = alt.Chart(df_longbr).mark_area().encode(
+    x=alt.X('year:O', title='Year'),
+    y=alt.Y('Share:Q', title='Electricity Share (%)'),
+    color=alt.Color('Source:N', scale=color_scale, title='Energy Source'),
+    tooltip=['year', 'Source', 'Share']
+).properties(
+    title='Stacked Area: Grid Composition'
+)
+
+# Side-by-side layout
+combinedbr = alt.hconcat(line_chartbr, area_chartbr).resolve_scale(
+    y='shared'
+).properties(
+    title='Electricity Grid Composition Over Time'
+)
+
+```
+
+```{python}
+#| title: Case Study 2 - Netherlands
+
+# Example DataFrame (replace this with your actual data)
+df_longnd = emnd.melt(
+    id_vars='year',
+    value_vars=['fossil_share_elec', 'renewables_share_elec', 'nuclear_share_elec'],
+    var_name='Source', value_name='Share'
+)
+
+df_longnd['Source'] = df_longnd['Source'].replace({
+    'fossil_share_elec': 'Fossil',
+    'renewables_share_elec': 'Renewables',
+    'nuclear_share_elec': 'Nuclear'
+})
+
+color_map = {'Fossil': '#d95f02', 'Renewables': '#1b9e77', 'Nuclear': '#7570b3'}
+color_scale = alt.Scale(domain=list(color_map.keys()), range=list(color_map.values()))
+
+# Define slider parameter
+# year_slidernd = alt.param(
+#     name='YearSelector',
+#     bind=alt.binding_range(min=df_longnd['year'].min(), max=df_longnd['year'].max(), step=1),
+#     value=df_longnd['year'].max()
+# )
+
+# Line chart with filter for the selected year (faint others)
+line_chartnd = alt.Chart(df_longnd).mark_line(point=True).encode(
+    x=alt.X('year:O', title='Year'),
+    y=alt.Y('Share:Q', title='Electricity Share (%)'),
+    color=alt.Color('Source:N', scale=color_scale, title='Energy Source'),
+    # opacity=alt.condition(
+    #     f"datum.year <= YearSelector",  # Show all data until the selected year
+    #     alt.value(1),
+    #     alt.value(0.15)
+    # ),
+    tooltip=['year', 'Source', 'Share']
+).properties(
+    title='Line Plot: Electricity Grid Mix'
+)
+
+# Area chart with no opacity condition, just the slider to animate over time
+area_chartnd = alt.Chart(df_longnd).mark_area().encode(
+    x=alt.X('year:O', title='Year'),
+    y=alt.Y('Share:Q', title='Electricity Share (%)'),
+    color=alt.Color('Source:N', scale=color_scale, title='Energy Source'),
+    tooltip=['year', 'Source', 'Share']
+).properties(
+    title='Stacked Area: Grid Composition'
+)
+
+# Side-by-side layout
+combinednd = alt.hconcat(line_chartnd, area_chartnd).resolve_scale(
+    y='shared'
+).properties(
+    title='Electricity Grid Composition Over Time'
+)
+
+```
+
+## Row {height="450px"}
+
+```{python}
+
+combined.show()
+
+```
+
+## Row {.tabset}
+
+```{python}
+#| title: Case Study 1 - Netherlands
+ 
+combinednd.show()
+
+```
+
+```{python}
+#| title: Case Study 2 - Brazil
+
+combinedbr.show()
+
+```
+
+
+
+# Energy Consumption
+
+## Row
+
+```{=html}
+<iframe id="app-5" src="https://alaeddin.georgetown.domains/Energy/bubbles.html" style="display: block; width: 100%; height: 100%; border: none;"></iframe>
+```
+
+
+::: {.card title="What other trends can be observed in countries with the highest energy consumption patterns?"}
+
+
+Several broader patterns emerge when examining countries and their consumption patterns:
+
+**Population and energy consumption scale together:** There is a clear link between population size and energy consumption, with larger countries like China, India, and the United States consuming the most energy globally. However, population alone doesn’t account for all differences. For instance, the U.S. consumes significantly more energy per capita than its population would suggest, highlighting the influence of consumption-intensive lifestyles, high standards of living, and greater energy use in sectors like transportation and industry. Conversely, countries like India use much less energy per capita, despite having similar population sizes, indicating that factors such as economic development, infrastructure, and energy efficiency play a significant role.
+
+
+**Emerging economies are climbing fast:** Emerging economies like India, Indonesia, and Vietnam have seen rapid growth in their primary energy consumption, moving up the global rankings over time. This rise is tied to their economic growth, industrialization, and urbanization. As these countries develop their infrastructure and increase their manufacturing capabilities, their energy demands increase. The energy policies these nations adopt, including how they integrate renewable sources into their energy mix, will have a significant impact on global energy patterns in the future.
+
+**Energy efficiency and economic shifts:** In developed countries, energy consumption continues to be high, but growth rates have slowed or even stabilized. This trend can be attributed to improvements in energy efficiency, such as better technologies in transportation, energy use in buildings, and the shift to service-based economies that require less energy. In addition, policies aimed at reducing carbon emissions and promoting renewable energy sources have helped decouple economic growth from energy consumption. These shifts represent significant strides toward more sustainable energy use in advanced economies.
+
+**Energy inequality:** Energy consumption disparities are still significant, especially in many African nations, where energy access remains limited despite large populations. These regions often face challenges in energy infrastructure, which limits development in key sectors like healthcare, education, and industry. Bridging this gap is crucial for achieving sustainable development goals and ensuring that energy access is available to all, not just developed nations. Addressing these inequalities will require innovative solutions, such as decentralized renewable energy projects and affordable energy technologies.
+
+
+:::
+
+## Row
+```{=html}
+<button onclick="refreshIframe('app-2')" style="margin-bottom: 10px; padding: 6px 12px;">
+  🔄 Click here to Refresh App before proceeding for a seamless experience
+</button>
+```
+
+```{=html}
+<button onclick="refreshIframe('app-9')" style="margin-bottom: 10px; padding: 6px 12px;">
+  🔄 Click here to Refresh App before proceeding for a seamless experience
+</button>
+```
+
+
+## Row {height="100%"}
+```{=html}
+<iframe id="app-2" src="https://alaeddin.georgetown.domains/Energy/energy_consumption.html" style="display: block; width: 100%; height: 120%; border: none;"></iframe>
+```
+
+```{=html}
+<iframe id="app-9" src="https://alaeddin.georgetown.domains/Energy/energy_consumption.html" style="display: block; width: 100%; height: 120%; border: none;"></iframe>
+```
+
+
+## Row 
+
+# Global Energy Showdown
+
+## Row
+
+::: {card}
+
+**How do energy consumption patterns differ between developing and developed countries? How have energy usage changed over time for developing nations?**
+
+
+The dynamic plot of consumption over time reveals that developed countries (United States, Germany, Japan) have historically maintained high levels of energy consumption, even dating back to the 1960s. In contrast, developing countries (India, Indonesia, and many African nations) began with much lower consumption levels and only started to rise significantly in the late 1990s and 2000s. Their energy growth trajectories are steeper, reflecting rapid industrialization and urbanization.
+
+Many developing countries are still experiencing accelerating growth in energy demand, suggesting their energy transitions are still in an early phase. This highlights the critical need for energy infrastructure investments in these countries to support sustainable development without replicating the fossil-fuel-heavy pathways of the past.
+
+:::
+
+
+
+::: {style="display: flex; gap: 1rem;"}
+
+<div style="flex: 1;">
+<iframe id = 'app-6' src="https://observablehq.com/embed/8b8db4dd936a760f?cells=updateMap%2Cdisplay" width="100%" height="800" style="border:none;"></iframe>
+</div>
+
+<div style="flex: 1;">
+<iframe id = 'app-6' src="https://observablehq.com/embed/8b8db4dd936a760f?cells=updateMap%2Cdisplay" width="100%" height="800" style="border:none;"></iframe>
+</div>
+
+:::
+
+# The Great Transition
+
+## Row {width="100%"}
+
+### Column {width="40%"}
+
+```{python}
+# Filter data for recent years and relevant columns, excluding World data
+recent_data = df[(df['year'] >= 2000) & (df['country'] != 'World')].copy()
+
+# List of continents and regions to exclude
+exclude_list = ['Africa', 'Asia', 'Europe', 'North America', 'South America', 'Oceania', 
+                'European Union (27)', 'European Union (28)', 'OECD', 'Non-OECD', 
+                'OPEC', 'CIS', 'Middle East', 'Other Asia & Pacific', 'Other CIS',
+                'Other Caribbean', 'Other Northern Africa', 'Other South America',
+                'Other Southern Africa', 'Other South & Central America']
+
+# Get top 10 countries by renewable energy adoption for line charts
+line_chart_data = recent_data[~recent_data['country'].isin(exclude_list)]
+top_countries = line_chart_data.groupby('country')['renewables_share_energy'].max().nlargest(10).index
+line_chart_data = line_chart_data[line_chart_data['country'].isin(top_countries)]
+
+# Prepare the data for scatter plot (using all countries)
+all_years = recent_data['year'].unique()
+full_index = pd.MultiIndex.from_product([recent_data['country'].unique(), all_years], names=['country', 'year'])
+
+# Merge data, reindex, and fill missing values for scatter plot
+scatter_data = recent_data[['country', 'year', 'gdp', 'renewables_share_energy', 'population']].set_index(['country', 'year'])
+scatter_data = scatter_data.reindex(full_index).reset_index()
+
+# Calculate GDP per capita and interpolate missing values
+scatter_data['gdp_per_capita'] = scatter_data['gdp'] / scatter_data['population']
+scatter_data['gdp_per_capita'] = scatter_data.groupby('country')['gdp_per_capita'].transform(lambda group: group.interpolate(method='linear'))
+
+# Drop rows with missing key values (if any)
+scatter_data.dropna(subset=['gdp_per_capita', 'renewables_share_energy', 'population'], inplace=True)
+
+# Scale population for bubble size and create a tooltip-friendly label
+scatter_data['population_size'] = scatter_data['population'] / scatter_data['population'].max() * 30
+scatter_data['population_millions'] = (scatter_data['population'] / 1e6).round(1).astype(str) + "M"
+
+# Create a consistent color map for countries (using Altair's scale)
+domain = recent_data['country'].unique()  # Use all countries for scatter plot
+range_ = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf']
+#['#8dd3c7', '#ffffb3', '#bebada', '#fb8072', '#80b1d3', '#fdb462', '#b3de69', '#fccde5', '#d9d9d9', '#bc80bd']
+color_scale = alt.Scale(domain=domain, range=range_)
+
+
+# Create a selection for animating over years
+year_selector = alt.selection_single(
+    name='year_select',  # Give it a unique name
+    fields=['year'],
+    bind=alt.binding_range(min=scatter_data['year'].min(), max=scatter_data['year'].max(), step=1, name="Year"),
+    value={'year': scatter_data['year'].min()}  # Use value instead of init
+)
+
+# Create the Altair scatter plot with animation
+scatter_chart = alt.Chart(scatter_data).mark_circle().encode(
+    x=alt.X('gdp_per_capita', title="GDP per Capita (USD)", scale=alt.Scale(domain=[0, 100000])),
+    y=alt.Y('renewables_share_energy', title="Renewable Energy Share (%)", scale=alt.Scale(domain=[-5, 60])),
+    size=alt.Size('population_size', title="Population Size", scale=alt.Scale(range=[50, 1000]), legend=None),
+    color=alt.Color('country:N', scale=color_scale, legend=None),
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('gdp_per_capita:Q', title="GDP per Capita (USD)", format=".0f"),
+        alt.Tooltip('population_millions:N', title="Population"),
+    ]
+).add_selection(
+    year_selector
+).transform_filter(
+    year_selector
+).properties(
+    title="GDP per Capita vs Renewable Energy Adoption",
+    width=800,
+    height=600
+).interactive()
+
+# Prepare data for line charts (using top 10 countries)
+hydro_data = line_chart_data[['country', 'year', 'hydro_share_energy']].copy()
+hydro_data = hydro_data.groupby(['country', 'year'])['hydro_share_energy'].mean().reset_index()
+
+wind_data = line_chart_data[['country', 'year', 'wind_share_energy']].copy()
+wind_data = wind_data.groupby(['country', 'year'])['wind_share_energy'].mean().reset_index()
+
+solar_data = line_chart_data[['country', 'year', 'solar_share_energy']].copy()
+solar_data = solar_data.groupby(['country', 'year'])['solar_share_energy'].mean().reset_index()
+```
+
+```{python}
+# Create a choropleth map showing renewable energy adoption
+fig = px.choropleth(
+    recent_data,
+    locations="iso_code",
+    color="renewables_share_energy",
+    hover_name="country",
+    hover_data={
+        'renewables_share_energy': ':.2f',  # Format to 2 decimal places
+        'iso_code': False
+    },
+    animation_frame="year",
+    color_continuous_scale=px.colors.sequential.Greens,
+    range_color=(0, 100),
+    title="Global Renewable Energy Adoption (%) Over Time",
+    labels={"renewables_share_energy": "Renewable Energy Share (%)"}
+)
+
+# --- Create year slider steps ---
+years = recent_data['year'].sort_values().unique()
+steps = []
+for year in years:
+    step = dict(
+        method="animate",
+        args=[
+            [str(year)],
+            dict(
+                mode="immediate",
+                frame=dict(duration=400, redraw=True),
+                transition=dict(duration=300)
+            )
+        ],
+        label=str(year) if year % 5 == 0 else ""
+    )
+    steps.append(step)
+
+# --- Freeze the globe across frames ---
+for frame in fig.frames:
+    frame.layout.geo = dict(
+        projection_type='orthographic',
+        showocean=True,
+        oceancolor="rgb(0,255,255)",
+        center=dict(lon=0, lat=0),
+        showcoastlines=False,
+        showframe=False,
+        domain=dict(x=[0, 1], y=[0.15, 0.95]),
+        projection=dict(
+            rotation=dict(lon=0, lat=0, roll=0)  # Lock rotation
+        )
+    )
+
+# --- Layout & fine-tuning ---
+fig.update_layout(
+    geo=dict(
+        showframe=False,
+        showcoastlines=False,
+        projection_type='orthographic',
+        showocean=True,
+        oceancolor="rgb(0,255,255)",
+        center=dict(lon=0, lat=0),
+        domain=dict(x=[0, 1], y=[0.15, 0.95]),
+        projection=dict(
+            rotation=dict(lon=0, lat=0, roll=0)  # Lock rotation
+        )
+    ),
+    height=600,
+    width=500,
+    margin=dict(l=50, r=80, t=40, b=60),  # Extra right margin to avoid legend cutoff
+    title=dict(
+        text="Global Renewable Energy Adoption (%) Over Time",
+        y=0.95,
+        x=0.5,
+        xanchor='center',
+        yanchor='top',
+        font=dict(size=16)  # Smaller title font
+    ),
+    coloraxis_colorbar=dict(
+        title=dict(
+            text="", 
+            side="top", 
+            font=dict(size=12)
+        ),
+        tickformat=".0f",
+        ticks="outside",
+        len=0.5,
+        thickness=3,
+        xpad=4
+    ),
+    sliders=[dict(
+        active=0,
+        yanchor="top",
+        xanchor="left",
+        currentvalue=dict(
+            font=dict(size=12),
+            prefix="Year: ",
+            visible=True,
+            xanchor="left"
+        ),
+        pad=dict(b=10, t=10),
+        len=0.9,
+        x=0.1,
+        y=0,
+        steps=steps
+    )],
+    updatemenus=[]  # Remove Play/Pause buttons
+).update_traces(
+    hovertemplate="<b>%{hovertext}</b><br>" +
+                  "Renewable Share: %{z:.2f}%<extra></extra>"
+)
+```
+
+### Column {width="60%"}
+
+```{python}
+import pandas as pd
+import altair as alt
+
+# Create a selection for animating over years
+year_selector = alt.selection_single(
+    name='year_select',  # Give it a unique name
+    fields=['year'],
+    bind=alt.binding_range(min=scatter_data['year'].min(), max=scatter_data['year'].max(), step=1, name="Year"),
+    value={'year': scatter_data['year'].min()}  # Use value instead of init
+)
+
+# Create the Altair scatter plot with animation
+scatter_chart = alt.Chart(scatter_data).mark_circle().encode(
+    x=alt.X('gdp_per_capita', title="GDP per Capita (USD)", scale=alt.Scale(domain=[0, 100000])),
+    y=alt.Y('renewables_share_energy', title="Renewable Energy Share (%)", scale=alt.Scale(domain=[-5, 60])),
+    size=alt.Size('population_size', title="Population Size", scale=alt.Scale(range=[50, 1000]), legend=None),
+    color=alt.Color('country:N', scale=color_scale, legend=None),
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('gdp_per_capita:Q', title="GDP per Capita (USD)", format=".0f"),
+        alt.Tooltip('population_millions:N', title="Population"),
+    ]
+).add_selection(
+    year_selector
+).transform_filter(
+    year_selector
+).properties(
+    title="GDP per Capita vs Renewable Energy Adoption",
+    width=800,
+    height=600
+).interactive()
+
+# Show the scatter plot
+scatter_chart
+```
+
+## Row {.tabset width="100%" height="350px"}
+
+```{python}
+# Create selection for country filtering
+selection = alt.selection_multi(fields=['country'], bind='legend')
+
+# Create line chart for hydro energy adoption
+hydro_chart = alt.Chart(hydro_data).mark_line(
+    strokeWidth=2,
+    opacity=0.8
+).encode(
+    x=alt.X('year:O', title="Year", axis=alt.Axis(titleFontSize=14, labelFontSize=12)),
+    y=alt.Y('hydro_share_energy:Q', title="Hydro Energy Share (%)", 
+            scale=alt.Scale(domain=[0, 100]),
+            axis=alt.Axis(titleFontSize=14, labelFontSize=12)),
+    color=alt.Color('country:N', scale=alt.Scale(
+        domain=hydro_data['country'].unique(),
+        range=['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf']
+    ), legend=alt.Legend(
+        title="Countries",
+        orient="right",
+        titleFontSize=12,
+        labelFontSize=10,
+        columns=1
+    )),
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('hydro_share_energy:Q', title="Hydro Share (%)", format=".1f")
+    ],
+    opacity=alt.condition(selection, alt.value(0.8), alt.value(0.1))
+).add_selection(
+    selection
+).properties(
+    title="Top 10 Countries: Hydro Energy Adoption Over Time",
+    height=600
+)
+
+# Add points for hydro chart
+hydro_points = hydro_chart.mark_circle(
+    size=60,
+    opacity=0.7
+).encode(
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('hydro_share_energy:Q', title="Hydro Share (%)", format=".1f")
+    ],
+    opacity=alt.condition(selection, alt.value(0.7), alt.value(0.1))
+)
+
+# Create line chart for wind energy adoption
+wind_chart = alt.Chart(wind_data).mark_line(
+    strokeWidth=2,
+    opacity=0.8
+).encode(
+    x=alt.X('year:O', title="Year", axis=alt.Axis(titleFontSize=14, labelFontSize=12)),
+    y=alt.Y('wind_share_energy:Q', title="Wind Energy Share (%)", 
+            scale=alt.Scale(domain=[0, 50]),
+            axis=alt.Axis(titleFontSize=14, labelFontSize=12)),
+    color=alt.Color('country:N', scale=alt.Scale(
+        domain=wind_data['country'].unique(),
+        range=['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf']
+    ), legend=alt.Legend(
+        title="Countries",
+        orient="right",
+        titleFontSize=12,
+        labelFontSize=10,
+        columns=1
+    )),
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('wind_share_energy:Q', title="Wind Share (%)", format=".1f")
+    ],
+    opacity=alt.condition(selection, alt.value(0.8), alt.value(0.1))
+).add_selection(
+    selection
+).properties(
+    title="Top 10 Countries: Wind Energy Adoption Over Time",
+    height=600
+)
+
+# Add points for wind chart
+wind_points = wind_chart.mark_circle(
+    size=60,
+    opacity=0.7
+).encode(
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('wind_share_energy:Q', title="Wind Share (%)", format=".1f")
+    ],
+    opacity=alt.condition(selection, alt.value(0.7), alt.value(0.1))
+)
+
+# Create line chart for solar energy adoption
+solar_chart = alt.Chart(solar_data).mark_line(
+    strokeWidth=2,
+    opacity=0.8
+).encode(
+    x=alt.X('year:O', title="Year", axis=alt.Axis(titleFontSize=14, labelFontSize=12)),
+    y=alt.Y('solar_share_energy:Q', title="Solar Energy Share (%)", 
+            scale=alt.Scale(domain=[0, 30]),
+            axis=alt.Axis(titleFontSize=14, labelFontSize=12)),
+    color=alt.Color('country:N', scale=alt.Scale(
+        domain=solar_data['country'].unique(),
+        range=['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf']
+    ), legend=alt.Legend(
+        title="Countries",
+        orient="right",
+        titleFontSize=12,
+        labelFontSize=10,
+        columns=1
+    )),
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('solar_share_energy:Q', title="Solar Share (%)", format=".1f")
+    ],
+    opacity=alt.condition(selection, alt.value(0.8), alt.value(0.1))
+).add_selection(
+    selection
+).properties(
+    title="Top 10 Countries: Solar Energy Adoption Over Time",
+    height=600
+)
+
+# Add points for solar chart
+solar_points = solar_chart.mark_circle(
+    size=60,
+    opacity=0.7
+).encode(
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('solar_share_energy:Q', title="Solar Share (%)", format=".1f")
+    ],
+    opacity=alt.condition(selection, alt.value(0.7), alt.value(0.1))
+)
+
+# Store the charts
+hydro_combined = (hydro_chart + hydro_points).interactive()
+wind_combined = (wind_chart + wind_points).interactive()
+solar_combined = (solar_chart + solar_points).interactive()
+```
+
+### Hydro Energy Adoption
+```{python}
+hydro_combined
+```
+
+### Wind Energy Adoption
+```{python}
+wind_combined
+```
+
+### Solar Energy Adoption
+```{python}
+solar_combined
+```
+
+
+
+# Emission Outcomes
+
+```{python}
+# Prepare data for emissions visualizations
+# Using the correct column names from the dataset
+emissions_data = df[['year', 'country', 'population', 'gdp', 'iso_code',
+                    'coal_share_energy', 'oil_share_energy', 'gas_share_energy', 
+                    'primary_energy_consumption']].copy()
+
+# Calculate CO2 emissions from each source
+# Conversion factors (tonnes of CO2 per terawatt-hour):
+# Coal: 2.4
+# Oil: 2.3
+# Gas: 1.8
+emissions_data['coal_co2'] = emissions_data['primary_energy_consumption'] * emissions_data['coal_share_energy'] * 2.4
+emissions_data['oil_co2'] = emissions_data['primary_energy_consumption'] * emissions_data['oil_share_energy'] * 2.3
+emissions_data['gas_co2'] = emissions_data['primary_energy_consumption'] * emissions_data['gas_share_energy'] * 1.8
+
+# Calculate total CO2 emissions
+emissions_data['total_co2'] = emissions_data['coal_co2'] + emissions_data['oil_co2'] + emissions_data['gas_co2']
+
+# Calculate CO2 per capita
+emissions_data['co2_per_capita'] = emissions_data['total_co2'] / emissions_data['population']
+
+# Filter recent years and remove aggregates and non-countries
+aggregates = ['World', 'Africa', 'Asia', 'Europe', 'North America', 'South America', 'Oceania',
+             'European Union (27)', 'European Union (28)', 'OECD', 'Non-OECD', 'OPEC',
+             'CIS', 'Middle East', 'Other Asia & Pacific', 'Other CIS', 'Other Northern Africa',
+             'Other South & Central America', 'Other Caribbean', 'Other Middle East',
+             'Other Southern Africa', 'Other South Asia', 'Other Southeast Asia',
+             'Other Eastern Africa', 'Other Western Africa', 'Other Central Africa']
+
+emissions_data = emissions_data[
+    (emissions_data['year'] >= 2000) & 
+    (~emissions_data['country'].isin(aggregates)) &
+    (emissions_data['iso_code'].notna())  # Ensure we have valid ISO codes
+]
+
+# Create CO2 per capita choropleth map
+# Convert GDP to trillions and population to millions
+emissions_data['gdp_trillions'] = emissions_data['gdp'] / 1e12  # Convert to trillions
+emissions_data['population_millions'] = emissions_data['population'] / 1e6  # Convert to millions
+
+fig = px.choropleth(
+    emissions_data,
+    locations="iso_code",
+    color="co2_per_capita",
+    hover_name="country",
+    hover_data={
+        'co2_per_capita': ':.2f',
+        'total_co2': ':.2f',
+        'coal_co2': ':.2f',
+        'oil_co2': ':.2f',
+        'gas_co2': ':.2f',
+        'gdp_trillions': ':.3f',
+        'population_millions': ':.2f',
+        'iso_code': False
+    },
+    animation_frame="year",
+    color_continuous_scale=px.colors.sequential.Reds,
+    range_color=(0, emissions_data['co2_per_capita'].max()),
+    title="Global CO₂ Emissions per Capita (2000-2023)",
+    labels={
+        "co2_per_capita": "CO₂ per Capita (tonnes)",
+        "total_co2": "Total CO₂ (million tonnes)",
+        "coal_co2": "Coal CO₂ (million tonnes)",
+        "oil_co2": "Oil CO₂ (million tonnes)",
+        "gas_co2": "Gas CO₂ (million tonnes)",
+        "gdp_trillions": "GDP (trillion USD)",
+        "population_millions": "Population (millions)"
+    }
+).update_layout(
+    geo=dict(
+        showframe=False,
+        showcoastlines=False,
+        projection_type='natural earth',
+        center=dict(lon=0, lat=0),
+        showocean=True,
+        oceancolor="rgb(0,255,255)"
+    ),
+    height=600,
+    width=1800,
+    margin=dict(l=0, r=0, t=40, b=0),
+    title=dict(
+        text="Global CO₂ Emissions per Capita (2000-2023)",
+        y=1,
+        x=0.5,
+        xanchor='center',
+        yanchor='top',
+        font=dict(size=16)
+    ),
+    coloraxis_showscale=False,
+    sliders=[dict(
+        pad=dict(t=0, b=0),  # Adjust padding around the slider
+        len=0.8  # Make the slider 80% of its default length
+    )]
+).update_traces(
+    hovertemplate="<b>%{hovertext}</b><br>" +
+                  "CO₂ per Capita: %{customdata[0]:.4f} tonnes<br>" +
+                  "Total CO₂: %{customdata[1]:.2f} million tonnes<br>" +
+                  "Coal CO₂: %{customdata[2]:.2f} million tonnes<br>" +
+                  "Oil CO₂: %{customdata[3]:.2f} million tonnes<br>" +
+                  "Gas CO₂: %{customdata[4]:.2f} million tonnes<br>"
+                  "Population: %{customdata[6]:.2f} million<br>" +
+                  "<extra></extra>"
+)
+
+fig
+```
+
+## Row {width="100%"}
+
+### Column {width="50%"}
+
+```{python}
+# Select top 15 countries by total emissions
+top_countries = emissions_data.groupby('country')['total_co2'].sum().nlargest(15).index
+emissions_data_filtered = emissions_data[emissions_data['country'].isin(top_countries)]
+
+# Calculate the y-axis range based on the actual data
+y_min = emissions_data_filtered['co2_per_capita'].min()
+y_max = emissions_data_filtered['co2_per_capita'].max()
+y_padding = (y_max - y_min) * 0.1  # Add 10% padding
+
+# Create emissions vs GDP line chart
+# Calculate GDP per capita
+emissions_data_filtered['gdp_per_capita'] = emissions_data_filtered['gdp'] / emissions_data_filtered['population']
+
+# Create selection for country filtering
+selection = alt.selection_multi(fields=['country'], bind='legend')
+
+# Create the line chart
+line_chart = alt.Chart(emissions_data_filtered).mark_line(
+    strokeWidth=2,
+    opacity=0.8
+).encode(
+    x=alt.X('gdp_per_capita:Q', title="GDP per Capita (USD)", 
+            scale=alt.Scale(domain=[0, 100000])),
+    y=alt.Y('co2_per_capita:Q', title="CO₂ per Capita (tonnes)", 
+            scale=alt.Scale(domain=[y_min - y_padding, y_max + y_padding])),
+    color=alt.Color('country:N', scale=alt.Scale(
+        domain=emissions_data_filtered['country'].unique(),
+        range=['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf',
+               '#ccebc5', '#ffed6f', '#e78ac3', '#a6cee3', '#1f78b4']  # Extended color palette for 15 countries
+    ), legend=alt.Legend(
+        title="Countries",
+        orient="right",
+        titleFontSize=12,
+        labelFontSize=10,
+        columns=1
+    )),
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('gdp_per_capita:Q', title="GDP per Capita", format=".0f"),
+        alt.Tooltip('co2_per_capita:Q', title="CO₂ per Capita", format=".1f"),
+        alt.Tooltip('coal_co2:Q', title="Coal CO₂", format=".1f"),
+        alt.Tooltip('oil_co2:Q', title="Oil CO₂", format=".1f"),
+        alt.Tooltip('gas_co2:Q', title="Gas CO₂", format=".1f")
+    ],
+    opacity=alt.condition(selection, alt.value(0.8), alt.value(0.1))
+).add_selection(
+    selection
+).properties(
+    title="CO₂ Emissions vs GDP per Capita (2000-2023) - Top 15 Emitters",
+    width=600,
+    height=400
+)
+
+# Add points for better hover interaction
+points = line_chart.mark_circle(
+    size=60,
+    opacity=0.7
+).encode(
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('gdp_per_capita:Q', title="GDP per Capita", format=".0f"),
+        alt.Tooltip('co2_per_capita:Q', title="CO₂ per Capita", format=".1f"),
+        alt.Tooltip('coal_co2:Q', title="Coal CO₂", format=".1f"),
+        alt.Tooltip('oil_co2:Q', title="Oil CO₂", format=".1f"),
+        alt.Tooltip('gas_co2:Q', title="Gas CO₂", format=".1f")
+    ],
+    opacity=alt.condition(selection, alt.value(0.7), alt.value(0.1))
+)
+
+# Create a slider for year selection
+year_slider = alt.binding_range(
+    min=2000,
+    max=2022,
+    step=1,
+    name='Year: '
+)
+
+year_select = alt.selection_point(
+    fields=['year'],
+    bind=year_slider,
+    value={'year': 2022}
+)
+
+# Combine the charts with the year selection
+(line_chart + points).add_selection(
+    year_select
+).transform_filter(
+    year_select
+).interactive()
+```
+
+### Column {width="50%"}
+
+```{python}
+# Prepare data for stacked bar chart
+# Aggregate by year for the stacked bar chart
+emissions_by_source = emissions_data.groupby('year')[['coal_co2', 'oil_co2', 'gas_co2']].sum().reset_index()
+
+# Melt the data for the stacked bar chart
+emissions_by_source = emissions_by_source.melt(
+    id_vars=['year'],
+    value_vars=['coal_co2', 'oil_co2', 'gas_co2'],
+    var_name='source',
+    value_name='emissions'
+)
+
+# Clean up source names
+emissions_by_source['source'] = emissions_by_source['source'].str.replace('_co2', '').str.capitalize()
+
+# Create stacked bar chart
+bar_chart = alt.Chart(emissions_by_source).mark_bar().encode(
+    x=alt.X('year:O', title="Year"),
+    y=alt.Y('sum(emissions):Q', title="CO₂ Emissions (million tonnes)"),
+    color=alt.Color('source:N', 
+                   scale=alt.Scale(
+                       domain=['Coal', 'Oil', 'Gas'],
+                       range=['#636363', '#969696', '#bdbdbd']
+                   ),
+                   legend=alt.Legend(
+                       title="Source",
+                       orient="right",
+                       titleFontSize=12,
+                       labelFontSize=10
+                   )),
+    tooltip=[
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('source:N', title="Source"),
+        alt.Tooltip('sum(emissions):Q', title="Emissions", format=".1f")
+    ]
+).properties(
+    title="Global CO₂ Emissions by Source (2000-2023)",
+    width=600,
+    height=400
+)
+
+bar_chart.interactive()
+```
+
+## Row {width="100%"}
+
+### Column {width="50%"}
+
+```{python}
+# Prepare data for global emissions trend
+global_emissions = emissions_data.groupby('year')[['coal_co2', 'oil_co2', 'gas_co2']].sum().reset_index()
+global_emissions = global_emissions.melt(
+    id_vars=['year'],
+    value_vars=['coal_co2', 'oil_co2', 'gas_co2'],
+    var_name='source',
+    value_name='emissions'
+)
+global_emissions['source'] = global_emissions['source'].str.replace('_co2', '').str.capitalize()
+
+# Create global emissions trend chart
+trend_chart = alt.Chart(global_emissions).mark_line(
+    strokeWidth=3,
+    opacity=0.8
+).encode(
+    x=alt.X('year:O', title="Year"),
+    y=alt.Y('emissions:Q', title="CO₂ Emissions (million tonnes)"),
+    color=alt.Color('source:N', 
+                   scale=alt.Scale(
+                       domain=['Coal', 'Oil', 'Gas'],
+                       range=['#636363', '#969696', '#bdbdbd']
+                   ),
+                   legend=alt.Legend(
+                       title="Source",
+                       orient="right",
+                       titleFontSize=12,
+                       labelFontSize=10
+                   )),
+    tooltip=[
+        alt.Tooltip('year:O', title="Year"),
+        alt.Tooltip('source:N', title="Source"),
+        alt.Tooltip('emissions:Q', title="Emissions", format=".1f")
+    ]
+).properties(
+    title="Global CO₂ Emissions by Source (2000-2023)",
+    width=600,
+    height=400
+)
+
+trend_chart.interactive()
+```
+
+### Column {width="50%"}
+
+```{python}
+# Prepare data for top emitters bar chart
+latest_year = emissions_data['year'].max()
+top_emitters = emissions_data[emissions_data['year'] == latest_year].nlargest(15, 'total_co2')
+
+# Create top emitters bar chart
+bar_chart = alt.Chart(top_emitters).mark_bar(
+    size=20
+).encode(
+    x=alt.X('total_co2:Q', title="CO₂ Emissions (million tonnes)"),
+    y=alt.Y('country:N', 
+            title="Country",
+            sort=alt.EncodingSortField(field='total_co2', op='sum', order='descending')),
+    color=alt.Color('total_co2:Q', 
+                   scale=alt.Scale(scheme='reds'),
+                   legend=None),
+    tooltip=[
+        alt.Tooltip('country:N', title="Country"),
+        alt.Tooltip('total_co2:Q', title="Total CO₂", format=".1f"),
+        alt.Tooltip('coal_co2:Q', title="Coal CO₂", format=".1f"),
+        alt.Tooltip('oil_co2:Q', title="Oil CO₂", format=".1f"),
+        alt.Tooltip('gas_co2:Q', title="Gas CO₂", format=".1f")
+    ]
+).properties(
+    title=f"Top 15 CO₂ Emitters ({latest_year})",
+    width=600,
+    height=400
+)
+
+bar_chart.interactive()
+```
+
+
+# Green Passport 
+
+## Row
+```{=html}
+<button onclick="refreshIframe('app-1')" style="margin-bottom: 10px; padding: 6px 12px;">
+  🔄 Click here to Refresh App before proceeding for a seamless experience
+</button>
+```
+
+```{=html}
+<button onclick="refreshIframe('app-8')" style="margin-bottom: 10px; padding: 6px 12px;">
+  🔄 Click here to Refresh App before proceeding for a seamless experience
+</button>
+```
+
+
+## Row
+
+::: {.card title="What is a Green Passport?"}
+
+A **Green Passport** offers a snapshot of a country's environmental performance, focusing on three key metrics:
+
+1. **EPC Score**: Reflects a country's overall environmental health and sustainability efforts.
+2. **Emissions per Capita**: Measures CO₂ emissions per person, highlighting energy efficiency and reliance on fossil fuels.
+3. **Energy Mix**: Shows the share of renewable vs. fossil fuels in a country's energy sources, indicating its transition to cleaner energy.
+
+Together, these metrics highlight a nation's progress toward sustainability and its role in addressing climate change.
+
+:::
+
+
+## Row {height="100%"}
+```{=html}
+<iframe id="app-1" src="https://alaeddin.georgetown.domains/Energy/passport.html" style="display: block; width: 100%; height: 700%; border: none;"></iframe>
+```
+
+```{=html}
+<iframe id="app-8" src="https://alaeddin.georgetown.domains/Energy/passport.html" style="display: block; width: 100%; height: 700%; border: none;"></iframe>
+```
